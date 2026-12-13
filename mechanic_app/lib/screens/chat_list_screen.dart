@@ -106,9 +106,10 @@ class _ChatListScreenState extends State<ChatListScreen> {
     FirebaseMessaging.onMessage.listen((_) => _loadChatsDebounced());
   }
 
-  // Chats are never closed, so "open" means every chat ever. Cap the list,
-  // and fetch only each chat's latest message for the preview instead of
-  // its whole history.
+  // Chats inactive for 30 days are closed by a daily job
+  // (supabase/sql/auto-archive-chats.sql). The cap is a safeguard on top of
+  // that. Fetch only each chat's latest message for the preview, not its
+  // whole history.
   static const _maxChats = 50;
 
   Future<void> _loadChats() async {

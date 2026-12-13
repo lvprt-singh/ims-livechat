@@ -9,8 +9,12 @@ Deno.serve(async () => {
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
 
   const tenMinsAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  // Answered chats never get email_sent set, so without a lower bound this
+  // query re-reads every answered chat ever, with all its messages, each run.
+  // An unanswered chat is caught on the first run after 10 mins.
+  const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-  // Find open chats older than 10 mins, email not yet sent
+  // Find open chats 10 mins to 24 hours old, email not yet sent
   const { data: chats, error } = await supabase
     .from("chats")
     .select(`
@@ -22,7 +26,8 @@ Deno.serve(async () => {
     `)
     .eq("status", "open")
     .eq("email_sent", false)
-    .lt("created_at", tenMinsAgo);
+    .lt("created_at", tenMinsAgo)
+    .gt("created_at", oneDayAgo);
 
   if (error) {
     console.error("Error fetching chats:", error);

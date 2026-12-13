@@ -49,8 +49,10 @@ class _ChatListScreenState extends State<ChatListScreen> {
   void _subscribeToChanges() {
     _channel = _supabase
         .channel('chat-list-realtime')
+        // Only new messages change the list; updates (e.g. the email cron
+        // marking messages as sent) don't.
         .onPostgresChanges(
-          event: PostgresChangeEvent.all,
+          event: PostgresChangeEvent.insert,
           schema: 'public',
           table: 'messages',
           callback: (_) => _loadChatsDebounced(),
@@ -59,12 +61,35 @@ class _ChatListScreenState extends State<ChatListScreen> {
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'chats',
-          callback: (_) => _loadChatsDebounced(),
+          callback: (payload) {
+            if (_changesNothingShown(payload)) return;
+            _loadChatsDebounced();
+          },
         )
         .subscribe((status, [error]) {
           debugPrint('List realtime: $status error: $error');
-          if (status == RealtimeSubscribeStatus.subscribed) _loadChats();
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            _loadChatsDebounced();
+          }
         });
+  }
+
+  // The website widget updates customer_last_seen_at on chats while a
+  // customer has the panel open. That column isn't shown here, so skip the
+  // refetch when none of the fields this list displays have changed.
+  bool _changesNothingShown(PostgresChangePayload payload) {
+    if (payload.eventType != PostgresChangeEvent.update) return false;
+    final row = payload.newRecord;
+    final existing = _chats.where((c) => c['id'] == row['id']).firstOrNull;
+    if (existing == null) return false;
+    const shown = [
+      'status',
+      'last_message_at',
+      'has_unread',
+      'assigned_to',
+      'page_url',
+    ];
+    return shown.every((k) => existing[k] == row[k]);
   }
 
   Future<void> _initFCM() async {
@@ -76,8 +101,15 @@ class _ChatListScreenState extends State<ChatListScreen> {
         'token': token,
       }, onConflict: 'token');
     }
-    FirebaseMessaging.onMessage.listen((_) => _loadChats());
+    // The same new message also arrives over realtime; debounce so the two
+    // coalesce into one reload.
+    FirebaseMessaging.onMessage.listen((_) => _loadChatsDebounced());
   }
+
+  // Chats are never closed, so "open" means every chat ever. Cap the list,
+  // and fetch only each chat's latest message for the preview instead of
+  // its whole history.
+  static const _maxChats = 50;
 
   Future<void> _loadChats() async {
     try {
@@ -87,7 +119,11 @@ class _ChatListScreenState extends State<ChatListScreen> {
             '*, customers(name, email), messages(content, sender, created_at)',
           )
           .eq('status', 'open')
+          .neq('messages.sender', 'system')
           .order('last_message_at', ascending: false)
+          .order('created_at', referencedTable: 'messages', ascending: false)
+          .limit(1, referencedTable: 'messages')
+          .limit(_maxChats)
           .timeout(const Duration(seconds: 15));
       if (!mounted) return;
       setState(() {

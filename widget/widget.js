@@ -245,27 +245,46 @@ document.addEventListener("DOMContentLoaded", function () {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   }
 
+  const panel = document.getElementById("ims-chat-panel");
+  const isPanelOpen = () => panel.classList.contains("open");
+
   // Load Supabase
   loadScript("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js", () => {
     supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-    initSession();
+    if (isPanelOpen()) restoreSessionOnce();
   });
+
+  // A returning customer's chat is restored when they open the panel, not on
+  // page load: otherwise every page they browse queries the database, opens a
+  // realtime connection and writes a heartbeat, even with the chat closed.
+  let sessionRestored = false;
+  function restoreSessionOnce() {
+    if (sessionRestored || !supabase) return;
+    sessionRestored = true;
+    initSession();
+  }
 
   async function initSession() {
     const savedChatId = localStorage.getItem("ims_chat_id");
     const savedCustomerId = localStorage.getItem("ims_customer_id");
     if (savedChatId && savedCustomerId) {
+      // Show the conversation straight away rather than flashing the start form
+      showChat();
+
       // Verify the chat still exists
       const { data, error } = await supabase
         .from("chats")
         .select("id")
         .eq("id", savedChatId)
         .single();
-      
+
       if (error || !data) {
         // Chat doesn't exist anymore, clear localStorage
         localStorage.removeItem("ims_chat_id");
         localStorage.removeItem("ims_customer_id");
+        document.getElementById("ims-chat-start").style.display = "";
+        document.getElementById("ims-chat-messages").style.display = "none";
+        document.getElementById("ims-chat-input-area").style.display = "none";
         return;
       }
       
@@ -288,7 +307,8 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   async function touchActivity() {
-    if (!chatId || document.hidden) return;
+    // Panel closed means the customer can't see replies, so they aren't "seen"
+    if (!chatId || document.hidden || !isPanelOpen()) return;
     try {
       await supabase.from("chats")
         .update({ customer_last_seen_at: new Date().toISOString() })
@@ -300,11 +320,13 @@ document.addEventListener("DOMContentLoaded", function () {
 
   // Toggle panel
   document.getElementById("ims-chat-btn").onclick = () => {
-    document.getElementById("ims-chat-panel").classList.toggle("open");
+    panel.classList.toggle("open");
+    if (!isPanelOpen()) return;
+    restoreSessionOnce();
     if (chatId) touchActivity();
   };
   document.getElementById("ims-chat-close").onclick = () => {
-    document.getElementById("ims-chat-panel").classList.remove("open");
+    panel.classList.remove("open");
   };
 
   // Start chat
@@ -362,6 +384,7 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 
     localStorage.setItem("ims_chat_id", chatId);
+    sessionRestored = true; // this chat is live now; don't restore it again
 
     showChat();
     loadMessages();
